@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Gym Tracker"/>
+<meta name="theme-color" content="#0f0f0f"/>
+<title>Gym Tracker</title>
+<link rel="manifest" href="#" id="manifest-placeholder"/>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0f0f0f;color:#f0f0f0;min-height:100vh;}
+  :root{
+    --bg:#0f0f0f;--bg2:#1a1a1a;--bg3:#242424;
+    --border:#2a2a2a;--border2:#333;
+    --text:#f0f0f0;--text2:#999;--text3:#666;
+    --accent:#6366f1;--green:#22c55e;--red:#ef4444;
+    --radius:10px;--radius-sm:6px;
+  }
+  textarea,input,select{background:var(--bg2);color:var(--text);border:0.5px solid var(--border2);border-radius:var(--radius-sm);padding:8px 10px;font-size:13px;width:100%;outline:none;font-family:inherit;}
+  textarea:focus,input:focus,select:focus{border-color:var(--accent);}
+  button{font-family:inherit;cursor:pointer;}
+  code{font-family:monospace;font-size:11px;}
+  #app{max-width:680px;margin:0 auto;padding-bottom:2rem;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+// Inline manifest as blob
+const manifestData = {
+  name:"Gym Tracker & Coach",
+  short_name:"Gym Tracker",
+  start_url:"./",
+  display:"standalone",
+  background_color:"#0f0f0f",
+  theme_color:"#0f0f0f",
+  icons:[{src:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%236366f1'/%3E%3Ctext y='.9em' font-size='80' x='10'%3E🏋️%3C/text%3E%3C/svg%3E",sizes:"any",type:"image/svg+xml"}]
+};
+const manifestBlob = new Blob([JSON.stringify(manifestData)],{type:"application/json"});
+document.getElementById("manifest-placeholder").href = URL.createObjectURL(manifestBlob);
+
+// Service Worker for offline support
+if("serviceWorker" in navigator){
+  const swCode = `
+    const CACHE = "gym-tracker-v1";
+    self.addEventListener("install", e => {
+      e.waitUntil(caches.open(CACHE).then(c => c.addAll(["./"])));
+      self.skipWaiting();
+    });
+    self.addEventListener("activate", e => { e.waitUntil(self.clients.claim()); });
+    self.addEventListener("fetch", e => {
+      e.respondWith(caches.match(e.request).then(r => r || fetch(e.request).catch(() => caches.match("./"))));
+    });
+  `;
+  const swBlob = new Blob([swCode],{type:"application/javascript"});
+  navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(()=>{});
+}
+</script>
+
+<!-- React + Babel -->
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ── Storage helpers ──────────────────────────────────────────────
+const LS = {
+  get: (k, def) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch { return def; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+
+// ── Constants ────────────────────────────────────────────────────
+const DEFAULT_EXERCISES = [
+  {name:"Bench Press",muscle:"Chest",type:"Strength"},
+  {name:"Squat",muscle:"Legs",type:"Strength"},
+  {name:"Deadlift",muscle:"Back",type:"Strength"},
+  {name:"Pull-up",muscle:"Back",type:"Bodyweight"},
+  {name:"Overhead Press",muscle:"Shoulders",type:"Strength"},
+  {name:"Barbell Row",muscle:"Back",type:"Strength"},
+  {name:"Dumbbell Curl",muscle:"Biceps",type:"Strength"},
+  {name:"Tricep Pushdown",muscle:"Triceps",type:"Strength"},
+  {name:"Leg Press",muscle:"Legs",type:"Strength"},
+  {name:"Lat Pulldown",muscle:"Back",type:"Strength"},
+  {name:"Incline Press",muscle:"Chest",type:"Strength"},
+  {name:"Romanian Deadlift",muscle:"Legs",type:"Strength"},
+  {name:"Face Pull",muscle:"Shoulders",type:"Strength"},
+  {name:"Plank",muscle:"Core",type:"Bodyweight"},
+  {name:"Dips",muscle:"Chest",type:"Bodyweight"},
+  {name:"Lunges",muscle:"Legs",type:"Bodyweight"},
+];
+const MUSCLES = ["Chest","Back","Legs","Shoulders","Biceps","Triceps","Core","Full Body","Other"];
+const TABS = ["Log","History","Progress","Insights","Library","Templates","Import"];
+
+function fmt(s) {
+  const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sec=s%60;
+  if(h>0) return `${h}:${String(m).padStart(2,"0")}:${String(sec).padStart(2,"0")}`;
+  return `${String(m).padStart(2,"0")}:${String(sec).padStart(2,"0")}`;
+}
+
+function useTimer(running) {
+  const [elapsed,setElapsed]=useState(0);
+  const ref=useRef(null);const startRef=useRef(null);
+  useEffect(()=>{
+    if(running){startRef.current=Date.now()-elapsed*1000;ref.current=setInterval(()=>setElapsed(Math.floor((Date.now()-startRef.current)/1000)),1000);}
+    else clearInterval(ref.current);
+    return ()=>clearInterval(ref.current);
+  },[running]);
+  const reset=()=>{setElapsed(0);startRef.current=null;};
+  return [elapsed,reset];
+}
+
+function CountdownTimer({seconds,onDone}){
+  const [left,setLeft]=useState(seconds);
+  const done=left<=0;
+  useEffect(()=>{
+    if(done){onDone&&onDone();return;}
+    const t=setTimeout(()=>setLeft(l=>l-1),1000);
+    return ()=>clearTimeout(t);
+  },[left]);
+  const pct=Math.min(100,((seconds-left)/seconds)*100);
+  return(
+    <div style={{textAlign:"center",padding:"8px 0"}}>
+      <div style={{position:"relative",width:72,height:72,margin:"0 auto 6px"}}>
+        <svg width="72" height="72" style={{transform:"rotate(-90deg)"}}>
+          <circle cx="36" cy="36" r="30" fill="none" stroke="var(--border2)" strokeWidth="5"/>
+          <circle cx="36" cy="36" r="30" fill="none"
+            stroke={done?"#22c55e":left<=5?"#ef4444":"#6366f1"} strokeWidth="5"
+            strokeDasharray={`${2*Math.PI*30}`}
+            strokeDashoffset={`${2*Math.PI*30*(1-pct/100)}`}
+            style={{transition:"stroke-dashoffset 1s linear"}}/>
+        </svg>
+        <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",fontSize:15,fontWeight:500}}>
+          {done?"✓":fmt(left)}
+        </div>
+      </div>
+      <div style={{fontSize:11,color:"var(--text2)"}}>{done?"Go!":"Rest"}</div>
+    </div>
+  );
+}
+
+function MiniLineChart({data,color="#6366f1"}){
+  if(!data||data.length<2) return <div style={{fontSize:12,color:"var(--text2)",padding:"1rem 0"}}>Need more sessions to chart.</div>;
+  const vals=data.map(d=>d.y);
+  const min=Math.min(...vals),max=Math.max(...vals),range=max-min||1;
+  const W=300,H=80,pad=10;
+  const pts=data.map((d,i)=>{
+    const x=pad+(i/(data.length-1))*(W-pad*2);
+    const y=H-pad-((d.y-min)/range)*(H-pad*2);
+    return `${x},${y}`;
+  }).join(" ");
+  return(
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{overflow:"visible"}}>
+        <polyline points={pts} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round"/>
+        {data.map((d,i)=>{
+          const x=pad+(i/(data.length-1))*(W-pad*2);
+          const y=H-pad-((d.y-min)/range)*(H-pad*2);
+          return <circle key={i} cx={x} cy={y} r="3" fill={color}/>;
+        })}
+      </svg>
+      <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"var(--text2)",marginTop:2}}>
+        <span>{data[0].x}</span><span>{data[data.length-1].x}</span>
+      </div>
+    </div>
+  );
+}
+
+const btnSm={width:26,height:26,borderRadius:"var(--radius-sm)",border:"0.5px solid var(--border2)",background:"var(--bg2)",cursor:"pointer",fontSize:15,display:"flex",alignItems:"center",justifyContent:"center",padding:0,color:"var(--text)"};
+
+function ExerciseCard({ex,onStartSet,onLogSet,onRemove}){
+  const [reps,setReps]=useState(10);
+  const [weight,setWeight]=useState(20);
+  const [setEl,setSetEl]=useState(0);
+  const tRef=useRef(null);
+  useEffect(()=>{
+    if(ex.activeSetStart){tRef.current=setInterval(()=>setSetEl(Math.floor((Date.now()-ex.activeSetStart)/1000)),1000);}
+    else{clearInterval(tRef.current);setSetEl(0);}
+    return ()=>clearInterval(tRef.current);
+  },[ex.activeSetStart]);
+  return(
+    <div style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"12px 14px",marginBottom:10}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
+        <div>
+          <div style={{fontSize:15,fontWeight:500}}>{ex.name}</div>
+          <div style={{fontSize:12,color:"var(--text2)"}}>{ex.muscle}</div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <div style={{fontSize:12,color:"var(--text2)",textAlign:"right"}}>
+            <div>{ex.sets.length} set{ex.sets.length!==1?"s":""}</div>
+            <div>{fmt(ex.exElapsed)}</div>
+          </div>
+          <button onClick={()=>onRemove(ex.id)} style={{background:"none",border:"none",cursor:"pointer",color:"var(--text2)",fontSize:18,lineHeight:1}}>×</button>
+        </div>
+      </div>
+      {ex.sets.length>0&&(
+        <div style={{marginBottom:10,display:"flex",flexDirection:"column",gap:4}}>
+          {ex.sets.map((s,i)=>(
+            <div key={i} style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"4px 8px",background:"var(--bg3)",borderRadius:"var(--radius-sm)"}}>
+              <span style={{color:"var(--text2)"}}>Set {i+1}</span>
+              <span>{s.reps} reps × {s.weight} kg</span>
+              <span style={{color:"var(--text2)"}}>{fmt(s.duration)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {ex.activeSetStart&&(
+        <div style={{textAlign:"center",fontSize:13,color:"#6366f1",fontWeight:500,marginBottom:8,padding:"6px",background:"rgba(99,102,241,0.08)",borderRadius:"var(--radius-sm)"}}>
+          Set in progress: {fmt(setEl)}
+        </div>
+      )}
+      <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+        <div style={{display:"flex",alignItems:"center",gap:6}}>
+          <span style={{fontSize:12,color:"var(--text2)"}}>Reps</span>
+          <button onClick={()=>setReps(r=>Math.max(1,r-1))} style={btnSm}>−</button>
+          <span style={{fontSize:14,fontWeight:500,minWidth:24,textAlign:"center"}}>{reps}</span>
+          <button onClick={()=>setReps(r=>r+1)} style={btnSm}>+</button>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:6}}>
+          <span style={{fontSize:12,color:"var(--text2)"}}>kg</span>
+          <button onClick={()=>setWeight(w=>Math.max(0,parseFloat((w-2.5).toFixed(1))))} style={btnSm}>−</button>
+          <span style={{fontSize:14,fontWeight:500,minWidth:32,textAlign:"center"}}>{weight}</span>
+          <button onClick={()=>setWeight(w=>parseFloat((w+2.5).toFixed(1)))} style={btnSm}>+</button>
+        </div>
+        <div style={{marginLeft:"auto",display:"flex",gap:6}}>
+          {!ex.activeSetStart&&(
+            <button onClick={()=>onStartSet(ex.id)} style={{padding:"5px 12px",fontSize:12,borderRadius:"var(--radius-sm)",background:"transparent",border:"0.5px solid var(--border2)",cursor:"pointer",color:"var(--text)"}}>Start set</button>
+          )}
+          <button onClick={()=>onLogSet(ex.id,reps,weight)} style={{padding:"5px 14px",fontSize:12,borderRadius:"var(--radius-sm)",background:"#6366f1",color:"#fff",border:"none",cursor:"pointer",fontWeight:500}}>Log set</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SessionCard({session}){
+  const [open,setOpen]=useState(false);
+  const vol=session.exercises.reduce((a,e)=>a+e.sets.reduce((b,s)=>b+s.reps*s.weight,0),0);
+  return(
+    <div style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"12px 14px",marginBottom:8}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer"}} onClick={()=>setOpen(o=>!o)}>
+        <div>
+          <div style={{fontSize:14,fontWeight:500}}>{session.date}</div>
+          <div style={{fontSize:12,color:"var(--text2)"}}>
+            {session.exercises.length} ex · {session.exercises.reduce((a,e)=>a+e.sets.length,0)} sets · {vol.toLocaleString()} kg · {fmt(session.duration)}
+          </div>
+        </div>
+        <span style={{color:"var(--text2)",fontSize:12}}>{open?"▲":"▼"}</span>
+      </div>
+      {open&&(
+        <div style={{marginTop:10,borderTop:"0.5px solid var(--border)",paddingTop:10}}>
+          {session.exercises.map((e,i)=>(
+            <div key={i} style={{marginBottom:8}}>
+              <div style={{fontSize:13,fontWeight:500}}>{e.name} <span style={{fontSize:11,color:"var(--text2)",fontWeight:400}}>— {e.muscle} · {fmt(e.exElapsed)}</span></div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:4,marginTop:4}}>
+                {e.sets.map((s,j)=>(
+                  <span key={j} style={{fontSize:11,padding:"2px 8px",background:"var(--bg3)",borderRadius:"var(--radius-sm)",color:"var(--text2)"}}>
+                    {s.reps}r × {s.weight}kg · {fmt(s.duration)}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function App(){
+  const [tab,setTab]=useState("Log");
+  const [sessions,setSessions]=useState(()=>LS.get("gt_sessions",[]));
+  const [exerciseDB,setExerciseDB]=useState(()=>LS.get("gt_exercises",DEFAULT_EXERCISES));
+  const [templates,setTemplates]=useState(()=>LS.get("gt_templates",[]));
+
+  useEffect(()=>LS.set("gt_sessions",sessions),[sessions]);
+  useEffect(()=>LS.set("gt_exercises",exerciseDB),[exerciseDB]);
+  useEffect(()=>LS.set("gt_templates",templates),[templates]);
+
+  // Workout state
+  const [workoutActive,setWorkoutActive]=useState(false);
+  const [workoutElapsed,resetWorkoutTimer]=useTimer(workoutActive);
+  const [exercises,setExercises]=useState([]);
+  const [showExPicker,setShowExPicker]=useState(false);
+  const [filterMuscle,setFilterMuscle]=useState("All");
+  const [restTimer,setRestTimer]=useState(null);
+  const [restDuration,setRestDuration]=useState(90);
+
+  // Insights
+  const [insight,setInsight]=useState("");
+  const [insightLoading,setInsightLoading]=useState(false);
+
+  // Progress
+  const [chartExercise,setChartExercise]=useState("");
+
+  // Custom exercise
+  const [showAddEx,setShowAddEx]=useState(false);
+  const [newEx,setNewEx]=useState({name:"",muscle:"Chest",type:"Strength"});
+
+  // Template
+  const [showSaveTemplate,setShowSaveTemplate]=useState(false);
+  const [templateName,setTemplateName]=useState("");
+
+  // Import
+  const [importText,setImportText]=useState("");
+  const [importStatus,setImportStatus]=useState("");
+
+  const allMuscles=["All",...MUSCLES];
+  const inpStyle={background:"var(--bg2)",color:"var(--text)",border:"0.5px solid var(--border2)",borderRadius:"var(--radius-sm)",padding:"7px 10px",fontSize:13,width:"100%",boxSizing:"border-box"};
+
+  const startWorkout=(template=null)=>{
+    setWorkoutActive(true);
+    setExercises(template?template.exercises.map(e=>({...e,id:Date.now()+Math.random(),sets:[],exStart:Date.now(),exElapsed:0,activeSetStart:null})):[]);
+    resetWorkoutTimer();setTab("Log");
+  };
+
+  const addExercise=(ex)=>{
+    setExercises(prev=>[...prev,{...ex,id:Date.now(),sets:[],exStart:Date.now(),exElapsed:0,activeSetStart:null}]);
+    setShowExPicker(false);
+  };
+
+  const removeExercise=(id)=>setExercises(prev=>prev.filter(e=>e.id!==id));
+  const startSet=(exId)=>setExercises(prev=>prev.map(e=>e.id===exId?{...e,activeSetStart:Date.now()}:e));
+
+  const logSet=(exId,reps,weight)=>{
+    const now=Date.now();
+    setExercises(prev=>prev.map(e=>{
+      if(e.id!==exId) return e;
+      const duration=e.activeSetStart?Math.round((now-e.activeSetStart)/1000):0;
+      return{...e,sets:[...e.sets,{reps,weight,duration,timestamp:now}],activeSetStart:null,exElapsed:Math.round((now-e.exStart)/1000)};
+    }));
+    setRestTimer({key:Date.now(),duration:restDuration});
+  };
+
+  const finishWorkout=()=>{
+    if(exercises.length===0){setWorkoutActive(false);return;}
+    const session={
+      id:Date.now(),
+      date:new Date().toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric"}),
+      duration:workoutElapsed,
+      exercises:exercises.map(e=>({name:e.name,muscle:e.muscle,sets:e.sets,exElapsed:e.exElapsed}))
+    };
+    setSessions(prev=>[session,...prev]);
+    setWorkoutActive(false);setExercises([]);setRestTimer(null);setTab("History");
+  };
+
+  const saveTemplate=()=>{
+    if(!templateName.trim()||exercises.length===0) return;
+    setTemplates(prev=>[...prev,{id:Date.now(),name:templateName.trim(),exercises:exercises.map(e=>({name:e.name,muscle:e.muscle,type:e.type}))}]);
+    setTemplateName("");setShowSaveTemplate(false);
+  };
+
+  const addCustomExercise=()=>{
+    if(!newEx.name.trim()) return;
+    setExerciseDB(prev=>[...prev,{...newEx,name:newEx.name.trim()}]);
+    setNewEx({name:"",muscle:"Chest",type:"Strength"});setShowAddEx(false);
+  };
+
+  const fetchInsights=async()=>{
+    if(sessions.length===0){setInsight("Log at least one workout first!");return;}
+    setInsightLoading(true);setInsight("");
+    const summary=sessions.slice(0,5).map(s=>`${s.date}: ${s.exercises.map(e=>`${e.name} ${e.sets.length} sets (${e.sets.map(st=>`${st.reps}r@${st.weight}kg`).join(", ")})`).join("; ")}`).join("\n");
+    try{
+      const res=await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          model:"claude-sonnet-4-20250514",max_tokens:1000,
+          system:"You are a supportive gym coach for beginners. Analyze workout data. Give 3-4 short bullet insights, then suggest 2-3 exercises for their next session based on muscle balance and recovery. Encouraging, beginner-friendly. Plain text only, use bullet points with •",
+          messages:[{role:"user",content:`My recent workouts:\n${summary}\n\nGive insights and next session suggestions.`}]
+        })
+      });
+      const data=await res.json();
+      setInsight(data.content?.[0]?.text||"Could not generate insights.");
+    }catch{setInsight("Error fetching insights. Try again.");}
+    setInsightLoading(false);
+  };
+
+  const handleImport=()=>{
+    setImportStatus("");
+    let raw;
+    try{raw=JSON.parse(importText);}catch{setImportStatus("❌ Invalid JSON — check for syntax errors.");return;}
+    if(!Array.isArray(raw)){setImportStatus("❌ Expected a JSON array at the top level.");return;}
+    const imported=[];
+    for(const w of raw){
+      if(!w.start||!Array.isArray(w.sets)||w.sets.length===0) continue;
+      const startMs=new Date(w.start).getTime();
+      const endMs=w.end?new Date(w.end).getTime():startMs;
+      const durationSec=Math.max(0,Math.round((endMs-startMs)/1000));
+      const exMap={};
+      for(const s of w.sets){
+        const key=s.exerciseId||s.exerciseName;
+        if(!exMap[key]) exMap[key]={name:s.exerciseName,muscle:"Other",type:"Strength",sets:[],exElapsed:0};
+        const setDur=(s.start&&s.end)?Math.max(0,Math.round((new Date(s.end)-new Date(s.start))/1000)):0;
+        exMap[key].sets.push({reps:s.reps||0,weight:s.weight||0,duration:setDur,timestamp:new Date(s.start||w.start).getTime()});
+      }
+      const exArr=Object.values(exMap);
+      if(exArr.length===0) continue;
+      setExerciseDB(prev=>{
+        const names=new Set(prev.map(e=>e.name.toLowerCase()));
+        const toAdd=exArr.filter(e=>!names.has(e.name.toLowerCase())).map(e=>({name:e.name,muscle:"Other",type:"Strength"}));
+        return toAdd.length>0?[...prev,...toAdd]:prev;
+      });
+      imported.push({
+        id:w.id?w.id+"_imported":Date.now()+Math.random(),
+        date:new Date(w.start).toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric"}),
+        duration:durationSec,
+        exercises:exArr
+      });
+    }
+    if(imported.length===0){setImportStatus("⚠️ No valid sessions found.");return;}
+    imported.sort((a,b)=>new Date(b.date)-new Date(a.date));
+    setSessions(prev=>[...imported,...prev]);
+    setImportStatus(`✅ Imported ${imported.length} sessions successfully!`);
+    setImportText("");
+  };
+
+  const exNames=[...new Set(sessions.flatMap(s=>s.exercises.map(e=>e.name)))];
+  const getChartData=(type)=>{
+    if(!chartExercise) return [];
+    return sessions.slice().reverse().map(s=>{
+      const ex=s.exercises.find(e=>e.name===chartExercise);
+      if(!ex||ex.sets.length===0) return null;
+      const val=type==="volume"?ex.sets.reduce((a,st)=>a+st.reps*st.weight,0):Math.max(...ex.sets.map(st=>st.weight));
+      return{x:s.date.slice(0,6),y:val};
+    }).filter(Boolean);
+  };
+
+  const totalSets=sessions.reduce((a,s)=>a+s.exercises.reduce((b,e)=>b+e.sets.length,0),0);
+  const totalVol=sessions.reduce((a,s)=>a+s.exercises.reduce((b,e)=>b+e.sets.reduce((c,st)=>c+st.reps*st.weight,0),0),0);
+  const weeklyVol=sessions.filter(s=>(Date.now()-new Date(s.id))<7*24*3600*1000).reduce((a,s)=>a+s.exercises.reduce((b,e)=>b+e.sets.reduce((c,st)=>c+st.reps*st.weight,0),0),0);
+
+  return(
+    <div style={{fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",maxWidth:680,margin:"0 auto",paddingBottom:"2rem",paddingTop:"env(safe-area-inset-top)"}}>
+
+      {/* Header */}
+      <div style={{padding:"1.25rem 1rem 0",borderBottom:"0.5px solid var(--border)"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+          <div>
+            <div style={{fontSize:18,fontWeight:500}}>Gym Tracker</div>
+            <div style={{fontSize:12,color:"var(--text2)"}}>Beginner coach & logger</div>
+          </div>
+          {workoutActive&&(
+            <div style={{background:"rgba(239,68,68,0.15)",color:"#ef4444",padding:"4px 12px",borderRadius:"var(--radius-sm)",fontSize:13,fontWeight:500,display:"flex",alignItems:"center",gap:6}}>
+              <span style={{width:7,height:7,borderRadius:"50%",background:"currentColor",display:"inline-block"}}></span>
+              {fmt(workoutElapsed)}
+            </div>
+          )}
+        </div>
+        <div style={{display:"flex",gap:3,overflowX:"auto",paddingBottom:8,WebkitOverflowScrolling:"touch"}}>
+          {TABS.map(t=>(
+            <button key={t} onClick={()=>setTab(t)} style={{
+              padding:"5px 12px",borderRadius:"var(--radius-sm)",fontSize:12,fontWeight:tab===t?500:400,whiteSpace:"nowrap",
+              background:tab===t?"var(--bg3)":"transparent",
+              border:tab===t?"0.5px solid var(--border2)":"0.5px solid transparent",
+              color:tab===t?"var(--text)":"var(--text2)",cursor:"pointer"
+            }}>{t}</button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{padding:"1rem"}}>
+
+        {/* LOG */}
+        {tab==="Log"&&(
+          <div>
+            {!workoutActive?(
+              <div style={{textAlign:"center",padding:"2rem 0"}}>
+                <div style={{fontSize:44,marginBottom:12}}>🏋️</div>
+                <div style={{fontSize:16,fontWeight:500,marginBottom:6}}>Ready to train?</div>
+                <div style={{fontSize:13,color:"var(--text2)",marginBottom:20}}>Start a session or load a template.</div>
+                <button onClick={()=>startWorkout()} style={{padding:"10px 28px",borderRadius:"var(--radius)",fontSize:14,fontWeight:500,background:"#6366f1",color:"#fff",border:"none",cursor:"pointer",marginBottom:16}}>
+                  Start empty workout
+                </button>
+                {templates.length>0&&(
+                  <div style={{marginTop:8}}>
+                    <div style={{fontSize:12,color:"var(--text2)",marginBottom:8}}>Or load a template:</div>
+                    <div style={{display:"flex",flexWrap:"wrap",gap:8,justifyContent:"center"}}>
+                      {templates.map(t=>(
+                        <button key={t.id} onClick={()=>startWorkout(t)} style={{padding:"7px 16px",borderRadius:"var(--radius-sm)",fontSize:13,border:"0.5px solid var(--border2)",background:"var(--bg2)",cursor:"pointer",color:"var(--text)"}}>
+                          {t.name} ({t.exercises.length} ex)
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ):(
+              <div>
+                {restTimer&&(
+                  <div style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",marginBottom:12,padding:"8px 16px",display:"flex",alignItems:"center",gap:16,flexWrap:"wrap"}}>
+                    <CountdownTimer key={restTimer.key} seconds={restTimer.duration} onDone={()=>{}}/>
+                    <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+                      <span style={{fontSize:12,color:"var(--text2)"}}>Rest:</span>
+                      {[60,90,120,180].map(d=>(
+                        <button key={d} onClick={()=>setRestDuration(d)} style={{padding:"2px 8px",fontSize:12,borderRadius:"var(--radius-sm)",cursor:"pointer",background:restDuration===d?"#6366f1":"transparent",color:restDuration===d?"#fff":"var(--text2)",border:"0.5px solid var(--border2)"}}>{d}s</button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {exercises.map(ex=>(
+                  <ExerciseCard key={ex.id} ex={ex} onStartSet={startSet} onLogSet={logSet} onRemove={removeExercise}/>
+                ))}
+                {showExPicker?(
+                  <div style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"12px",marginBottom:12}}>
+                    <div style={{display:"flex",gap:4,flexWrap:"wrap",marginBottom:10}}>
+                      {allMuscles.map(m=>(
+                        <button key={m} onClick={()=>setFilterMuscle(m)} style={{padding:"3px 9px",fontSize:11,borderRadius:"var(--radius-sm)",cursor:"pointer",background:filterMuscle===m?"#6366f1":"transparent",color:filterMuscle===m?"#fff":"var(--text2)",border:"0.5px solid var(--border2)"}}>{m}</button>
+                      ))}
+                    </div>
+                    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+                      {exerciseDB.filter(e=>filterMuscle==="All"||e.muscle===filterMuscle).map(e=>(
+                        <button key={e.name} onClick={()=>addExercise(e)} style={{padding:"8px 10px",textAlign:"left",borderRadius:"var(--radius-sm)",cursor:"pointer",background:"var(--bg3)",border:"0.5px solid var(--border)",color:"var(--text)"}}>
+                          <div style={{fontSize:13,fontWeight:500}}>{e.name}</div>
+                          <div style={{fontSize:11,color:"var(--text2)"}}>{e.muscle} · {e.type}</div>
+                        </button>
+                      ))}
+                    </div>
+                    <button onClick={()=>setShowExPicker(false)} style={{marginTop:8,fontSize:12,color:"var(--text2)",background:"none",border:"none",cursor:"pointer"}}>Cancel</button>
+                  </div>
+                ):(
+                  <button onClick={()=>setShowExPicker(true)} style={{width:"100%",padding:"9px",border:"0.5px dashed var(--border2)",borderRadius:"var(--radius)",background:"transparent",cursor:"pointer",color:"var(--text2)",fontSize:13,marginBottom:8}}>+ Add exercise</button>
+                )}
+                <div style={{display:"flex",gap:8,marginTop:4}}>
+                  <button onClick={()=>{setShowSaveTemplate(true);setTemplateName("");}} style={{flex:1,padding:"9px",borderRadius:"var(--radius)",background:"transparent",color:"var(--text2)",border:"0.5px solid var(--border2)",cursor:"pointer",fontSize:13}}>Save as template</button>
+                  <button onClick={finishWorkout} style={{flex:2,padding:"9px",borderRadius:"var(--radius)",background:"#22c55e",color:"#fff",border:"none",cursor:"pointer",fontSize:14,fontWeight:500}}>Finish workout</button>
+                </div>
+                {showSaveTemplate&&(
+                  <div style={{marginTop:10,background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"12px"}}>
+                    <div style={{fontSize:13,fontWeight:500,marginBottom:8}}>Save template</div>
+                    <input value={templateName} onChange={e=>setTemplateName(e.target.value)} placeholder="Template name…" style={{...inpStyle,marginBottom:8}}/>
+                    <div style={{display:"flex",gap:8}}>
+                      <button onClick={saveTemplate} style={{padding:"6px 16px",borderRadius:"var(--radius-sm)",background:"#6366f1",color:"#fff",border:"none",cursor:"pointer",fontSize:13}}>Save</button>
+                      <button onClick={()=>setShowSaveTemplate(false)} style={{padding:"6px 12px",borderRadius:"var(--radius-sm)",background:"transparent",border:"0.5px solid var(--border2)",cursor:"pointer",fontSize:13,color:"var(--text2)"}}>Cancel</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* HISTORY */}
+        {tab==="History"&&(
+          <div>
+            {sessions.length===0?(
+              <div style={{textAlign:"center",padding:"2rem",color:"var(--text2)",fontSize:14}}>No sessions yet. Log your first workout!</div>
+            ):(
+              <>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginBottom:16}}>
+                  {[{label:"Workouts",val:sessions.length},{label:"Total sets",val:totalSets},{label:"This week kg",val:weeklyVol.toLocaleString()}].map(s=>(
+                    <div key={s.label} style={{background:"var(--bg2)",borderRadius:"var(--radius-sm)",padding:"10px 12px"}}>
+                      <div style={{fontSize:11,color:"var(--text2)"}}>{s.label}</div>
+                      <div style={{fontSize:22,fontWeight:500}}>{s.val}</div>
+                    </div>
+                  ))}
+                </div>
+                {sessions.map(s=><SessionCard key={s.id} session={s}/>)}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* PROGRESS */}
+        {tab==="Progress"&&(
+          <div>
+            <div style={{fontSize:15,fontWeight:500,marginBottom:12}}>Progress charts</div>
+            {sessions.length<2?(
+              <div style={{fontSize:13,color:"var(--text2)",textAlign:"center",padding:"2rem"}}>Log at least 2 workouts to see charts.</div>
+            ):(
+              <>
+                <div style={{marginBottom:14}}>
+                  <label style={{fontSize:12,color:"var(--text2)",display:"block",marginBottom:4}}>Select exercise</label>
+                  <select value={chartExercise} onChange={e=>setChartExercise(e.target.value)} style={inpStyle}>
+                    <option value="">-- choose --</option>
+                    {exNames.map(n=><option key={n} value={n}>{n}</option>)}
+                  </select>
+                </div>
+                {chartExercise&&(
+                  <div style={{display:"flex",flexDirection:"column",gap:16}}>
+                    <div style={{background:"var(--bg2)",borderRadius:"var(--radius)",padding:"12px 14px"}}>
+                      <div style={{fontSize:13,fontWeight:500,marginBottom:8}}>Volume per session (kg)</div>
+                      <MiniLineChart data={getChartData("volume")} color="#6366f1"/>
+                    </div>
+                    <div style={{background:"var(--bg2)",borderRadius:"var(--radius)",padding:"12px 14px"}}>
+                      <div style={{fontSize:13,fontWeight:500,marginBottom:8}}>Max weight lifted (kg)</div>
+                      <MiniLineChart data={getChartData("pr")} color="#22c55e"/>
+                    </div>
+                    {(()=>{
+                      const prData=getChartData("pr");
+                      if(prData.length<2) return null;
+                      const pr=Math.max(...prData.map(d=>d.y));
+                      return(
+                        <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 14px",background:"rgba(99,102,241,0.07)",border:"0.5px solid rgba(99,102,241,0.25)",borderRadius:"var(--radius-sm)"}}>
+                          <span style={{fontSize:22}}>🏆</span>
+                          <div>
+                            <div style={{fontSize:12,color:"var(--text2)"}}>Personal record</div>
+                            <div style={{fontSize:16,fontWeight:500}}>{pr} kg on {chartExercise}</div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* INSIGHTS */}
+        {tab==="Insights"&&(
+          <div>
+            <div style={{marginBottom:16}}>
+              <div style={{fontSize:15,fontWeight:500,marginBottom:4}}>AI coach insights</div>
+              <div style={{fontSize:13,color:"var(--text2)"}}>Personalized analysis of your recent sessions + what to train next.</div>
+            </div>
+            <button onClick={fetchInsights} disabled={insightLoading} style={{padding:"10px 20px",borderRadius:"var(--radius)",background:"#6366f1",color:"#fff",border:"none",cursor:insightLoading?"wait":"pointer",fontSize:14,fontWeight:500,marginBottom:16,opacity:insightLoading?0.7:1}}>
+              {insightLoading?"Analyzing…":"Get insights & suggestions ↗"}
+            </button>
+            {insight&&(
+              <div style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"16px"}}>
+                <div style={{fontSize:11,color:"var(--text2)",marginBottom:8,textTransform:"uppercase",letterSpacing:"0.05em"}}>Coach says</div>
+                <div style={{fontSize:14,lineHeight:1.8,whiteSpace:"pre-line"}}>{insight}</div>
+              </div>
+            )}
+            {sessions.length===0&&!insight&&(
+              <div style={{fontSize:13,color:"var(--text2)",textAlign:"center",padding:"1rem"}}>Log some workouts first!</div>
+            )}
+          </div>
+        )}
+
+        {/* LIBRARY */}
+        {tab==="Library"&&(
+          <div>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+              <div style={{fontSize:15,fontWeight:500}}>Exercise library</div>
+              <button onClick={()=>setShowAddEx(v=>!v)} style={{padding:"5px 14px",fontSize:12,borderRadius:"var(--radius-sm)",background:"#6366f1",color:"#fff",border:"none",cursor:"pointer"}}>+ Add custom</button>
+            </div>
+            {showAddEx&&(
+              <div style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"12px",marginBottom:14}}>
+                <div style={{fontSize:13,fontWeight:500,marginBottom:10}}>New exercise</div>
+                <div style={{display:"flex",flexDirection:"column",gap:8}}>
+                  <input value={newEx.name} onChange={e=>setNewEx(p=>({...p,name:e.target.value}))} placeholder="Exercise name" style={inpStyle}/>
+                  <select value={newEx.muscle} onChange={e=>setNewEx(p=>({...p,muscle:e.target.value}))} style={inpStyle}>
+                    {MUSCLES.map(m=><option key={m}>{m}</option>)}
+                  </select>
+                  <select value={newEx.type} onChange={e=>setNewEx(p=>({...p,type:e.target.value}))} style={inpStyle}>
+                    {["Strength","Bodyweight","Cardio","Flexibility","Other"].map(t=><option key={t}>{t}</option>)}
+                  </select>
+                  <div style={{display:"flex",gap:8}}>
+                    <button onClick={addCustomExercise} style={{padding:"6px 16px",borderRadius:"var(--radius-sm)",background:"#6366f1",color:"#fff",border:"none",cursor:"pointer",fontSize:13}}>Add</button>
+                    <button onClick={()=>setShowAddEx(false)} style={{padding:"6px 12px",borderRadius:"var(--radius-sm)",background:"transparent",border:"0.5px solid var(--border2)",cursor:"pointer",fontSize:13,color:"var(--text2)"}}>Cancel</button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {MUSCLES.map(muscle=>{
+              const exs=exerciseDB.filter(e=>e.muscle===muscle);
+              if(exs.length===0) return null;
+              return(
+                <div key={muscle} style={{marginBottom:14}}>
+                  <div style={{fontSize:11,fontWeight:500,color:"var(--text2)",marginBottom:5,textTransform:"uppercase",letterSpacing:"0.05em"}}>{muscle}</div>
+                  <div style={{display:"flex",flexDirection:"column",gap:5}}>
+                    {exs.map(e=>(
+                      <div key={e.name} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 12px",background:"var(--bg2)",borderRadius:"var(--radius-sm)",fontSize:13}}>
+                        <span style={{fontWeight:500}}>{e.name}</span>
+                        <span style={{color:"var(--text2)",fontSize:11}}>{e.type}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* TEMPLATES */}
+        {tab==="Templates"&&(
+          <div>
+            <div style={{fontSize:15,fontWeight:500,marginBottom:4}}>Workout templates</div>
+            <div style={{fontSize:13,color:"var(--text2)",marginBottom:14}}>Save a workout mid-session to reuse it next time.</div>
+            {templates.length===0?(
+              <div style={{textAlign:"center",padding:"2rem",color:"var(--text2)",fontSize:13}}>
+                No templates yet. Start a workout and tap "Save as template".
+              </div>
+            ):(
+              templates.map(t=>(
+                <div key={t.id} style={{background:"var(--bg2)",border:"0.5px solid var(--border)",borderRadius:"var(--radius)",padding:"12px 14px",marginBottom:8}}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                    <div style={{fontSize:14,fontWeight:500}}>{t.name}</div>
+                    <div style={{display:"flex",gap:8}}>
+                      <button onClick={()=>startWorkout(t)} style={{padding:"5px 14px",fontSize:12,borderRadius:"var(--radius-sm)",background:"#6366f1",color:"#fff",border:"none",cursor:"pointer"}}>Start ↗</button>
+                      <button onClick={()=>setTemplates(prev=>prev.filter(x=>x.id!==t.id))} style={{padding:"5px 10px",fontSize:12,borderRadius:"var(--radius-sm)",background:"transparent",border:"0.5px solid var(--border2)",cursor:"pointer",color:"var(--text2)"}}>Delete</button>
+                    </div>
+                  </div>
+                  <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
+                    {t.exercises.map((e,i)=>(
+                      <span key={i} style={{fontSize:11,padding:"2px 8px",background:"var(--bg3)",borderRadius:"var(--radius-sm)",color:"var(--text2)"}}>{e.name}</span>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* IMPORT */}
+        {tab==="Import"&&(
+          <div>
+            <div style={{fontSize:15,fontWeight:500,marginBottom:4}}>Import from Lean App</div>
+            <div style={{fontSize:13,color:"var(--text2)",marginBottom:14}}>
+              Paste your exported JSON below. All sessions will be merged into History.
+            </div>
+            <div style={{padding:"10px 14px",background:"rgba(99,102,241,0.07)",border:"0.5px solid rgba(99,102,241,0.25)",borderRadius:"var(--radius-sm)",fontSize:12,color:"var(--text2)",marginBottom:12,lineHeight:1.6}}>
+              💡 In your Lean app, go to <strong style={{color:"var(--text)"}}>Settings → Export data</strong>, copy the JSON, then paste it below.
+            </div>
+            <textarea
+              value={importText}
+              onChange={e=>setImportText(e.target.value)}
+              placeholder='Paste your JSON array here… [ { "id": "…", "start": "…", "sets": […] }, … ]'
+              style={{...inpStyle,height:200,resize:"vertical",fontFamily:"monospace",fontSize:11,marginBottom:10}}
+            />
+            {importStatus&&(
+              <div style={{fontSize:13,marginBottom:10,padding:"8px 12px",borderRadius:"var(--radius-sm)",
+                background:importStatus.startsWith("✅")?"rgba(34,197,94,0.08)":"rgba(239,68,68,0.08)",
+                color:importStatus.startsWith("✅")?"#22c55e":importStatus.startsWith("⚠️")?"#eab308":"#ef4444"
+              }}>{importStatus}</div>
+            )}
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={handleImport} disabled={!importText.trim()} style={{flex:2,padding:"10px",borderRadius:"var(--radius)",background:"#6366f1",color:"#fff",border:"none",cursor:importText.trim()?"pointer":"default",fontSize:14,fontWeight:500,opacity:importText.trim()?1:0.5}}>
+                Import sessions
+              </button>
+              <button onClick={()=>{setImportText("");setImportStatus("");}} style={{flex:1,padding:"10px",borderRadius:"var(--radius)",background:"transparent",border:"0.5px solid var(--border2)",cursor:"pointer",fontSize:13,color:"var(--text2)"}}>
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("app")).render(<App/>);
+</script>
+</body>
+</html>
